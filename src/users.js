@@ -10,7 +10,7 @@ import { Buffer } from 'node:buffer';
 import storage from 'node-persist';
 import express from 'express';
 import mime from 'mime-types';
-import archiver from 'archiver';
+import * as archiverModule from 'archiver';
 import _ from 'lodash';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import sanitize from 'sanitize-filename';
@@ -23,6 +23,19 @@ import { getContentOfType } from './endpoints/content-manager.js';
 import { serverDirectory } from './server-directory.js';
 import { filterValidIpPatterns, getIpFromRequest } from './express-common.js';
 import { extensionsEnabledFeatureGuard } from './endpoints/extensions.js';
+
+/**
+ * Creates a zip archive with archiver 7 (callable default export) or 8 (ZipArchive class).
+ * @returns {any} Archive stream.
+ */
+function createZipArchive() {
+    /** @type {any} */
+    const mod = archiverModule;
+    if (typeof mod.ZipArchive === 'function') {
+        return new mod.ZipArchive();
+    }
+    return mod.default('zip');
+}
 
 export const KEY_PREFIX = 'user:';
 const AVATAR_PREFIX = 'avatar:';
@@ -1149,7 +1162,7 @@ export async function createBackupArchive(handle, response) {
     const directories = getUserDirectories(handle);
 
     console.info('Backup requested for', handle);
-    const archive = archiver('zip');
+    const archive = createZipArchive();
 
     archive.on('error', function (err) {
         response.status(500).send({ error: err.message });
