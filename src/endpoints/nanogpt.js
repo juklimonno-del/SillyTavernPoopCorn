@@ -109,26 +109,35 @@ router.post('/models/providers', async (req, res) => {
             return res.status(400).json({ supportsProviderSelection: false, providers: [] });
         }
 
+        // Send the key when there is one, so availability reflects the user's account.
+        /** @type {Record<string, string>} */
+        const headers = { 'Accept': 'application/json' };
+        const key = readSecret(req.user.directories, SECRET_KEYS.NANOGPT);
+        if (key) {
+            headers['x-api-key'] = key;
+        }
+
         const encodedModel = encodeURIComponent(model);
         const response = await fetch(`${API_NANOGPT}/models/${encodedModel}/providers`, {
             method: 'GET',
-            headers: {
-                'Accept': 'application/json',
-            },
+            headers,
         });
 
         if (!response.ok) {
+            // Unknown model or no provider routing: no provider can be selected for it.
             return res.json({ supportsProviderSelection: false, providers: [] });
         }
 
         /** @type {any} */
         const data = await response.json();
         const providers = Array.isArray(data?.providers)
-            ? data.providers.filter(p => p?.available !== false).map(p => p.provider).filter(Boolean)
+            ? [...new Set(data.providers
+                .filter(p => p && p.available !== false && typeof p.provider === 'string' && p.provider)
+                .map(p => p.provider))]
             : [];
 
         return res.json({
-            supportsProviderSelection: Boolean(data?.supportsProviderSelection),
+            supportsProviderSelection: data?.supportsProviderSelection === true,
             providers,
         });
     } catch (error) {

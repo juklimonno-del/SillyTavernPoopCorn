@@ -113,8 +113,9 @@ const OPENROUTER_PROVIDERS = [
 ];
 
 /**
- * List of NanoGPT providers.
- * Providers endpoint: https://nano-gpt.com/api/models/providers
+ * Known NanoGPT providers: display labels, and the fallback list used when the
+ * per-model lookup fails. The dropdown otherwise lists only the providers that
+ * GET https://nano-gpt.com/api/models/:canonicalId/providers reports as available.
  * @type {{id: string, label: string}[]}
  */
 const NANOGPT_PROVIDERS = [
@@ -415,17 +416,76 @@ export async function syncOpenRouterProvidersForModel(modelId, providersSelector
     }
 }
 
+let nanoGptProvidersRequestId = 0;
+
+/**
+ * Gets a display label for a NanoGPT provider ID.
+ * @param {string} id Provider ID.
+ * @returns {string}
+ */
+function getNanoGptProviderLabel(id) {
+    return NANOGPT_PROVIDERS.find(p => p.id === id)?.label ?? id;
+}
+
+/**
+ * Replaces the NanoGPT provider options. A selected provider that is not in the list
+ * is kept as a disabled option, so the selection survives and the warning can show.
+ * @param {JQuery<HTMLElement>} $providers Provider select element.
+ * @param {string[]} providerIds Provider IDs to offer.
+ * @param {boolean} [forceEnabled=false] Keep every option enabled (used when availability is unknown).
+ */
+function setNanoGptProviderOptions($providers, providerIds, forceEnabled = false) {
+    const selected = /** @type {string[]} */ ([$providers.val()].flat().filter(Boolean).map(String));
+    const ids = [...new Set(providerIds)];
+
+    $providers.empty();
+    for (const id of ids) {
+        $providers.append($('<option>', { value: id, text: getNanoGptProviderLabel(id) }));
+    }
+    for (const id of selected.filter(id => !ids.includes(id))) {
+        $providers.append($('<option>', {
+            value: id,
+            text: t`${getNanoGptProviderLabel(id)} (not available for this model)`,
+            disabled: !forceEnabled,
+        }));
+    }
+
+    $providers.val($providers.prop('multiple') ? selected : (selected[0] ?? ''));
+    $providers.trigger('change.select2');
+}
+
+/**
+ * Re-selects a saved NanoGPT provider, adding its option if the current list lacks it,
+ * so loading settings or a preset doesn't silently clear the choice.
+ * The next per-model sync decides whether it is available.
+ * @param {string} providersSelector Provider select selector.
+ * @param {string} providerId Saved provider ID.
+ */
+export function restoreNanoGptProviderSelection(providersSelector, providerId) {
+    const $providers = $(providersSelector);
+    if ($providers.length === 0 || !providerId) {
+        return;
+    }
+    const exists = $providers.find('option').toArray().some(option => option.value === providerId);
+    if (!exists) {
+        $providers.append($('<option>', { value: providerId, text: getNanoGptProviderLabel(providerId) }));
+    }
+    $providers.val(providerId);
+}
+
 export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
     const $providers = $(providersSelector);
+    const requestId = ++nanoGptProvidersRequestId;
+    const isStale = () => requestId !== nanoGptProvidersRequestId;
 
-    const refreshWarningState = () => {
+    const showAllProviders = () => {
+        // Availability is unknown, so offer the built-in list rather than nothing.
+        setNanoGptProviderOptions($providers, NANOGPT_PROVIDERS.map(p => p.id), true);
         updateNanoGptProvidersWarning(providersSelector);
     };
 
     if (!modelId) {
-        $providers.find('option').prop('disabled', false);
-        $providers.trigger('change.select2');
-        refreshWarningState();
+        showAllProviders();
         return;
     }
 
@@ -436,34 +496,33 @@ export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
             body: JSON.stringify({ model: modelId }),
         });
 
+        if (isStale()) {
+            return;
+        }
+
         if (!response.ok) {
-            refreshWarningState();
+            console.warn('NanoGPT provider lookup failed; showing all providers', response.status);
+            showAllProviders();
             return;
         }
 
         const data = await response.json();
-        const providerIds = Array.isArray(data?.providers) ? data.providers : [];
-
-        if (!data?.supportsProviderSelection || providerIds.length === 0) {
-            $providers.find('option').each(function () {
-                $(this).prop('disabled', Boolean($(this).val()));
-            });
-            $providers.trigger('change').trigger('change.select2');
-            refreshWarningState();
+        if (isStale()) {
             return;
         }
 
-        $providers.find('option').each(function () {
-            const value = $(this).val();
-            const isAvailable = !value || providerIds.includes(value);
-            $(this).prop('disabled', !isAvailable);
-        });
+        const providerIds = data?.supportsProviderSelection && Array.isArray(data?.providers)
+            ? data.providers.filter(id => typeof id === 'string' && id)
+            : [];
 
-        $providers.trigger('change.select2');
-        refreshWarningState();
+        setNanoGptProviderOptions($providers, providerIds);
+        updateNanoGptProvidersWarning(providersSelector);
     } catch (error) {
+        if (isStale()) {
+            return;
+        }
         console.error('Failed to fetch NanoGPT providers for model', error);
-        refreshWarningState();
+        showAllProviders();
     }
 }
 

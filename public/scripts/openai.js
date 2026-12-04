@@ -81,7 +81,7 @@ import { t } from './i18n.js';
 import { ToolManager } from './tool-calling.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { COMETAPI_IGNORE_PATTERNS, IGNORE_SYMBOL, MEDIA_DISPLAY, MEDIA_TYPE } from './constants.js';
-import { syncNanoGptProvidersForModel, syncOpenRouterProvidersForModel, updateNanoGptProvidersWarning, updateOpenRouterProvidersWarning } from './textgen-models.js';
+import { restoreNanoGptProviderSelection, syncNanoGptProvidersForModel, syncOpenRouterProvidersForModel, updateNanoGptProvidersWarning, updateOpenRouterProvidersWarning } from './textgen-models.js';
 
 export {
     openai_messages_count,
@@ -4451,6 +4451,7 @@ function loadOpenAISettings(data, settings) {
 
     $('#openrouter_providers_chat').trigger('change');
     $('#openrouter_quantizations_chat').trigger('change');
+    restoreNanoGptProviderSelection('#nanogpt_provider', oai_settings.nanogpt_provider);
     $('#nanogpt_provider').trigger('change');
     $('#chat_completion_source').trigger('change');
 }
@@ -5120,6 +5121,7 @@ function onSettingsPresetChange() {
             $('#chat_completion_source').trigger('change');
             $('#openrouter_providers_chat').trigger('change');
             $('#openrouter_quantizations_chat').trigger('change');
+            restoreNanoGptProviderSelection('#nanogpt_provider', oai_settings.nanogpt_provider);
             $('#nanogpt_provider').trigger('change');
         }
 
