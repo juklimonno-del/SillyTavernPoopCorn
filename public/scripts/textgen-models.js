@@ -428,19 +428,64 @@ function getNanoGptProviderLabel(id) {
 }
 
 /**
+ * Formats a USD price per 1M tokens, keeping small prices readable.
+ * @param {number} value Price in USD.
+ * @returns {string}
+ */
+function formatNanoGptPrice(value) {
+    if (value === 0) {
+        return '$0';
+    }
+    const digits = value < 0.01 ? 4 : 2;
+    return '$' + value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: digits });
+}
+
+/**
+ * Builds a provider option label, with input/output prices when known.
+ * @param {string} id Provider ID.
+ * @param {{ input: number, output: number } | null} [price] USD per 1M tokens.
+ * @returns {string}
+ */
+function getNanoGptProviderOptionLabel(id, price) {
+    const label = getNanoGptProviderLabel(id);
+    if (!price) {
+        return label;
+    }
+    return t`${label} (${formatNanoGptPrice(price.input)} in / ${formatNanoGptPrice(price.output)} out per 1M)`;
+}
+
+/**
+ * Normalizes provider entries from the lookup: plain IDs or { id, price } objects.
+ * @param {any[]} providers Raw entries.
+ * @returns {{ id: string, price: { input: number, output: number } | null }[]}
+ */
+function normalizeNanoGptProviders(providers) {
+    const isPrice = (/** @type {any} */ price) => price
+        && Number.isFinite(price.input) && price.input >= 0
+        && Number.isFinite(price.output) && price.output >= 0;
+    return providers
+        .map(entry => typeof entry === 'string'
+            ? { id: entry, price: null }
+            : { id: entry?.id, price: isPrice(entry?.price) ? { input: entry.price.input, output: entry.price.output } : null })
+        .filter(entry => typeof entry.id === 'string' && entry.id);
+}
+
+/**
  * Replaces the NanoGPT provider options. A selected provider that is not in the list
  * is kept as a disabled option, so the selection survives and the warning can show.
  * @param {JQuery<HTMLElement>} $providers Provider select element.
- * @param {string[]} providerIds Provider IDs to offer.
+ * @param {{ id: string, price: { input: number, output: number } | null }[]} providers Providers to offer.
  * @param {boolean} [forceEnabled=false] Keep every option enabled (used when availability is unknown).
  */
-function setNanoGptProviderOptions($providers, providerIds, forceEnabled = false) {
-    const selected = /** @type {string[]} */ ([$providers.val()].flat().filter(Boolean).map(String));
-    const ids = [...new Set(providerIds)];
+function setNanoGptProviderOptions($providers, providers, forceEnabled = false) {
+    // Read from the DOM: jQuery's val() returns null when the selected option is disabled.
+    const selected = $providers.find('option:selected').toArray().map(option => option.value).filter(Boolean);
+    const unique = providers.filter((p, index) => providers.findIndex(other => other.id === p.id) === index);
+    const ids = unique.map(p => p.id);
 
     $providers.empty();
-    for (const id of ids) {
-        $providers.append($('<option>', { value: id, text: getNanoGptProviderLabel(id) }));
+    for (const { id, price } of unique) {
+        $providers.append($('<option>', { value: id, text: getNanoGptProviderOptionLabel(id, price) }));
     }
     for (const id of selected.filter(id => !ids.includes(id))) {
         $providers.append($('<option>', {
@@ -480,7 +525,7 @@ export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
 
     const showAllProviders = () => {
         // Availability is unknown, so offer the built-in list rather than nothing.
-        setNanoGptProviderOptions($providers, NANOGPT_PROVIDERS.map(p => p.id), true);
+        setNanoGptProviderOptions($providers, NANOGPT_PROVIDERS.map(p => ({ id: p.id, price: null })), true);
         updateNanoGptProvidersWarning(providersSelector);
     };
 
@@ -511,11 +556,11 @@ export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
             return;
         }
 
-        const providerIds = data?.supportsProviderSelection && Array.isArray(data?.providers)
-            ? data.providers.filter(id => typeof id === 'string' && id)
+        const providers = data?.supportsProviderSelection && Array.isArray(data?.providers)
+            ? normalizeNanoGptProviders(data.providers)
             : [];
 
-        setNanoGptProviderOptions($providers, providerIds);
+        setNanoGptProviderOptions($providers, providers);
         updateNanoGptProvidersWarning(providersSelector);
     } catch (error) {
         if (isStale()) {

@@ -1,6 +1,7 @@
 import express from 'express';
 import fetch from 'node-fetch';
 import { readSecret, SECRET_KEYS } from './secrets.js';
+import { toPerMillionPrice } from '../nanogpt-pricing.js';
 
 export const router = express.Router();
 const API_NANOGPT = 'https://nano-gpt.com/api';
@@ -130,15 +131,24 @@ router.post('/models/providers', async (req, res) => {
 
         /** @type {any} */
         const data = await response.json();
-        const providers = Array.isArray(data?.providers)
-            ? [...new Set(data.providers
-                .filter(p => p && p.available !== false && typeof p.provider === 'string' && p.provider)
-                .map(p => p.provider))]
-            : [];
+        /** @type {{ id: string, price: { input: number, output: number } | null }[]} */
+        const providers = [];
+        for (const p of Array.isArray(data?.providers) ? data.providers : []) {
+            if (!p || p.available === false || typeof p.provider !== 'string' || !p.provider) {
+                continue;
+            }
+            if (providers.some(existing => existing.id === p.provider)) {
+                continue;
+            }
+            // Effective price includes discounts and the provider-selection markup.
+            const price = toPerMillionPrice(p.effectivePricing?.effective_price) ?? toPerMillionPrice(p.pricing);
+            providers.push({ id: p.provider, price });
+        }
 
         return res.json({
             supportsProviderSelection: data?.supportsProviderSelection === true,
             providers,
+            defaultPrice: toPerMillionPrice(data?.defaultPrice),
         });
     } catch (error) {
         console.error(error);

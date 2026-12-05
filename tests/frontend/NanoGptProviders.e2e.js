@@ -104,4 +104,50 @@ test.describe('NanoGPT provider list', () => {
         });
         expect(values).toEqual(['novita']);
     });
+
+    test('shows input/output prices per 1M tokens next to each provider', async ({ page }) => {
+        const result = await syncWithMock(page, {
+            model: 'moonshotai/kimi-k2.6',
+            body: {
+                supportsProviderSelection: true,
+                providers: [
+                    { id: 'novita', price: { input: 0.6, output: 2.5 } },
+                    { id: 'deepinfra', price: { input: 0.0005, output: 12 } },
+                    { id: 'brandnewhost', price: null },
+                    'chutes',
+                ],
+            },
+        });
+        expect(result.options.map(o => o.text)).toEqual([
+            'Novita ($0.60 in / $2.50 out per 1M)',
+            'DeepInfra ($0.0005 in / $12.00 out per 1M)',
+            'brandnewhost',
+            'Chutes',
+        ]);
+    });
+
+    test('ignores malformed price data', async ({ page }) => {
+        const result = await syncWithMock(page, {
+            model: 'moonshotai/kimi-k2.6',
+            body: {
+                supportsProviderSelection: true,
+                providers: [{ id: 'novita', price: { input: 'cheap', output: -1 } }, { id: 'deepinfra', price: {} }],
+            },
+        });
+        expect(result.options.map(o => o.text)).toEqual(['Novita', 'DeepInfra']);
+    });
+
+    test('keeps an unavailable saved provider across repeated model switches', async ({ page }) => {
+        await syncWithMock(page, {
+            model: 'kimi-abliterated',
+            selected: 'chutes',
+            body: { supportsProviderSelection: false, providers: [] },
+        });
+        const result = await syncWithMock(page, {
+            model: 'other-abliterated',
+            body: { supportsProviderSelection: false, providers: [] },
+        });
+        expect(result.value).toBe('chutes');
+        expect(result.warning).toBe(true);
+    });
 });
