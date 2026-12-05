@@ -506,12 +506,17 @@ export const OPENAI_FIXED_REASONING_EFFORT = {
     'gpt-5.3-chat-latest': 'medium',
 };
 
+/**
+ * SillyTavern reasoning effort -> NanoGPT reasoning.effort.
+ * NanoGPT accepts none, low, medium, high, xhigh and max; each model supports a subset.
+ * 'auto' is intentionally absent: no effort is sent, so the model default applies.
+ */
 export const NANOGPT_REASONING_EFFORT_MAP = {
     min: 'none',
-    low: 'minimal',
-    medium: 'low',
-    high: 'medium',
-    max: 'high',
+    low: 'low',
+    medium: 'medium',
+    high: 'high',
+    max: 'max',
 };
 
 export const LOG_LEVELS = {

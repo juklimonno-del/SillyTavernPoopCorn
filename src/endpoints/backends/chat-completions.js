@@ -2512,9 +2512,10 @@ router.post('/generate', async function (request, response) {
             if (request.body.repetition_penalty !== undefined) {
                 bodyParams['repetition_penalty'] = request.body.repetition_penalty;
             }
-            if (request.body.reasoning_effort) {
-                const effort = NANOGPT_REASONING_EFFORT_MAP[request.body.reasoning_effort];
-                bodyParams['reasoning'] = { effort: effort };
+            // 'auto' (and unknown values) send no effort, so NanoGPT uses the model default.
+            const nanoGptEffort = NANOGPT_REASONING_EFFORT_MAP[request.body.reasoning_effort];
+            if (nanoGptEffort) {
+                bodyParams['reasoning'] = { effort: nanoGptEffort };
             }
 
             const isClaude = /(?:^|\/)claude[-_]/.test(request.body.model);
