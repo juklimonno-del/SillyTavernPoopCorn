@@ -1184,6 +1184,25 @@ export function isGemini4Model(model) {
 }
 
 /**
+ * Resolves the NanoGPT reasoning effort for a SillyTavern effort level.
+ * Gemini has no "max" level, so Max sends the model's highest level instead:
+ * xhigh on Gemini 4 Hydrogen/Neon, high on other Gemini models.
+ * @param {string} reasoningEffort SillyTavern reasoning effort
+ * @param {string} model Model ID, optionally provider-prefixed (e.g. google/gemini-4-neon)
+ * @param {Record<string, string>} effortMap SillyTavern -> NanoGPT effort map
+ * @returns {string|undefined} NanoGPT effort, or undefined to use the model default
+ */
+export function getNanoGptReasoningEffort(reasoningEffort, model, effortMap) {
+    const effort = effortMap[reasoningEffort];
+    const baseModel = String(model).split('/').pop();
+    if (effort === 'max' && /gemini-/.test(baseModel)) {
+        const level = calculateGoogleBudgetTokens(0, reasoningEffort, baseModel);
+        return typeof level === 'string' ? level : 'high';
+    }
+    return effort;
+}
+
+/**
  * Checks if a URL points to Google's own OpenAI-compatible endpoint (AI Studio or Vertex AI).
  * @param {string} url Endpoint URL
  * @returns {boolean} True if Google's OpenAI compatibility layer

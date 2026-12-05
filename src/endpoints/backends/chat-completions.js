@@ -47,6 +47,7 @@ import {
     getPromptNames,
     calculateClaudeBudgetTokens,
     calculateGoogleBudgetTokens,
+    getNanoGptReasoningEffort,
     isGemini4Model,
     isGoogleOpenAICompatUrl,
     getGemini4OpenAICompatReasoning,
@@ -2513,7 +2514,7 @@ router.post('/generate', async function (request, response) {
                 bodyParams['repetition_penalty'] = request.body.repetition_penalty;
             }
             // 'auto' (and unknown values) send no effort, so NanoGPT uses the model default.
-            const nanoGptEffort = NANOGPT_REASONING_EFFORT_MAP[request.body.reasoning_effort];
+            const nanoGptEffort = getNanoGptReasoningEffort(request.body.reasoning_effort, request.body.model, NANOGPT_REASONING_EFFORT_MAP);
             if (nanoGptEffort) {
                 bodyParams['reasoning'] = { effort: nanoGptEffort };
             }
