@@ -368,17 +368,34 @@ export function updateOpenRouterProvidersWarning(providersSelector) {
     $warning.toggleClass('displayNone', !showWarning);
 }
 
+/**
+ * Re-selects saved OpenRouter providers in their saved order, adding options the list lacks.
+ * @param {string} providersSelector Provider select selector.
+ * @param {string[]} providers Saved provider names, in priority order.
+ */
+export function restoreOpenRouterProviderSelection(providersSelector, providers) {
+    restoreProviderSelection(providersSelector, providers, id => id);
+}
+
+/**
+ * Lists only the OpenRouter providers that serve the selected model, with their prices.
+ * @param {string} modelId OpenRouter model ID (author/slug).
+ * @param {string} providersSelector Provider select selector.
+ */
 export async function syncOpenRouterProvidersForModel(modelId, providersSelector) {
     const $providers = $(providersSelector);
+    const requestId = (openRouterProvidersRequestIds[providersSelector] ?? 0) + 1;
+    openRouterProvidersRequestIds[providersSelector] = requestId;
+    const isStale = () => openRouterProvidersRequestIds[providersSelector] !== requestId;
 
-    const refreshWarningState = () => {
+    const showAllProviders = () => {
+        // Availability is unknown (or the model is a router), so offer the built-in list.
+        setProviderOptions($providers, OPENROUTER_PROVIDERS.map(id => ({ id, price: null })), id => id, true);
         updateOpenRouterProvidersWarning(providersSelector);
     };
 
     if (!modelId || !modelId.includes('/')) {
-        $providers.find('option').prop('disabled', false);
-        $providers.trigger('change.select2');
-        refreshWarningState();
+        showAllProviders();
         return;
     }
 
@@ -389,34 +406,55 @@ export async function syncOpenRouterProvidersForModel(modelId, providersSelector
             body: JSON.stringify({ model: modelId }),
         });
 
+        if (isStale()) {
+            return;
+        }
+
         if (!response.ok) {
-            refreshWarningState();
+            console.warn('OpenRouter provider lookup failed; showing all providers', response.status);
+            showAllProviders();
             return;
         }
 
-        const providerNames = await response.json();
-
-        if (!Array.isArray(providerNames) || providerNames.length === 0) {
-            $providers.find('option').prop('disabled', false);
-            $providers.trigger('change.select2');
-            refreshWarningState();
+        const data = await response.json();
+        if (isStale()) {
             return;
         }
 
-        $providers.find('option').each(function () {
-            const isAvailable = providerNames.includes($(this).val());
-            $(this).prop('disabled', !isAvailable);
-        });
+        const providers = Array.isArray(data) ? normalizeProviderEntries(data) : [];
+        if (providers.length === 0) {
+            showAllProviders();
+            return;
+        }
 
-        $providers.trigger('change.select2');
-        refreshWarningState();
+        setProviderOptions($providers, providers, id => id);
+        updateOpenRouterProvidersWarning(providersSelector);
     } catch (error) {
+        if (isStale()) {
+            return;
+        }
         console.error('Failed to fetch OpenRouter providers for model', error);
-        refreshWarningState();
+        showAllProviders();
     }
 }
 
 let nanoGptProvidersRequestId = 0;
+
+/** @type {Record<string, number>} Latest OpenRouter provider lookup per dropdown. */
+const openRouterProvidersRequestIds = {};
+
+/**
+ * @typedef {object} ProviderPrice USD per 1M tokens.
+ * @property {number} input
+ * @property {number} output
+ * @property {boolean} [from] Lowest of several differently priced endpoints.
+ */
+
+/**
+ * @typedef {object} ProviderEntry
+ * @property {string} id
+ * @property {ProviderPrice|null} price
+ */
 
 /**
  * Gets a display label for a NanoGPT provider ID.
@@ -432,7 +470,7 @@ function getNanoGptProviderLabel(id) {
  * @param {number} value Price in USD.
  * @returns {string}
  */
-function formatNanoGptPrice(value) {
+function formatProviderPrice(value) {
     if (value === 0) {
         return '$0';
     }
@@ -442,80 +480,135 @@ function formatNanoGptPrice(value) {
 
 /**
  * Builds a provider option label, with input/output prices when known.
- * @param {string} id Provider ID.
- * @param {{ input: number, output: number } | null} [price] USD per 1M tokens.
+ * @param {string} label Provider display name.
+ * @param {ProviderPrice|null} [price] USD per 1M tokens.
  * @returns {string}
  */
-function getNanoGptProviderOptionLabel(id, price) {
-    const label = getNanoGptProviderLabel(id);
+function getProviderOptionLabel(label, price) {
     if (!price) {
         return label;
     }
-    return t`${label} (${formatNanoGptPrice(price.input)} in / ${formatNanoGptPrice(price.output)} out per 1M)`;
+    const input = formatProviderPrice(price.input);
+    const output = formatProviderPrice(price.output);
+    return price.from
+        ? t`${label} (from ${input} in / ${output} out per 1M)`
+        : t`${label} (${input} in / ${output} out per 1M)`;
 }
 
 /**
- * Normalizes provider entries from the lookup: plain IDs or { id, price } objects.
+ * Normalizes provider entries from a lookup: plain IDs or { id, price } objects.
  * @param {any[]} providers Raw entries.
- * @returns {{ id: string, price: { input: number, output: number } | null }[]}
+ * @returns {ProviderEntry[]}
  */
-function normalizeNanoGptProviders(providers) {
+function normalizeProviderEntries(providers) {
     const isPrice = (/** @type {any} */ price) => price
         && Number.isFinite(price.input) && price.input >= 0
         && Number.isFinite(price.output) && price.output >= 0;
     return providers
         .map(entry => typeof entry === 'string'
             ? { id: entry, price: null }
-            : { id: entry?.id, price: isPrice(entry?.price) ? { input: entry.price.input, output: entry.price.output } : null })
+            : {
+                id: entry?.id,
+                price: isPrice(entry?.price)
+                    ? { input: entry.price.input, output: entry.price.output, ...(entry.price.from === true ? { from: true } : {}) }
+                    : null,
+            })
         .filter(entry => typeof entry.id === 'string' && entry.id);
 }
 
 /**
- * Replaces the NanoGPT provider options. A selected provider that is not in the list
- * is kept as a disabled option, so the selection survives and the warning can show.
+ * Replaces a provider dropdown's options. Selected providers that are not offered are
+ * kept as disabled options, so the selection survives and the warning can show.
+ * In multi-selects the selected options stay last, in their current order, because
+ * that DOM order is the provider order sent to the API.
  * @param {JQuery<HTMLElement>} $providers Provider select element.
- * @param {{ id: string, price: { input: number, output: number } | null }[]} providers Providers to offer.
+ * @param {ProviderEntry[]} providers Providers to offer.
+ * @param {(id: string) => string} getLabel Display name for a provider ID.
  * @param {boolean} [forceEnabled=false] Keep every option enabled (used when availability is unknown).
  */
-function setNanoGptProviderOptions($providers, providers, forceEnabled = false) {
-    // Read from the DOM: jQuery's val() returns null when the selected option is disabled.
+function setProviderOptions($providers, providers, getLabel, forceEnabled = false) {
+    // Read from the DOM: jQuery's val() returns null for disabled selected options.
     const selected = $providers.find('option:selected').toArray().map(option => option.value).filter(Boolean);
     const unique = providers.filter((p, index) => providers.findIndex(other => other.id === p.id) === index);
-    const ids = unique.map(p => p.id);
+    const offered = new Map(unique.map(p => [p.id, p]));
+    const isMultiple = Boolean($providers.prop('multiple'));
+
+    const makeOption = (/** @type {string} */ id) => {
+        const entry = offered.get(id);
+        return entry
+            ? $('<option>', { value: id, text: getProviderOptionLabel(getLabel(id), entry.price) })
+            : $('<option>', { value: id, text: t`${getLabel(id)} (not available for this model)`, disabled: !forceEnabled });
+    };
 
     $providers.empty();
-    for (const { id, price } of unique) {
-        $providers.append($('<option>', { value: id, text: getNanoGptProviderOptionLabel(id, price) }));
+    for (const { id } of unique) {
+        if (!isMultiple || !selected.includes(id)) {
+            $providers.append(makeOption(id));
+        }
     }
-    for (const id of selected.filter(id => !ids.includes(id))) {
-        $providers.append($('<option>', {
-            value: id,
-            text: t`${getNanoGptProviderLabel(id)} (not available for this model)`,
-            disabled: !forceEnabled,
-        }));
+    for (const id of selected) {
+        if (isMultiple || !offered.has(id)) {
+            $providers.append(makeOption(id));
+        }
     }
 
-    $providers.val($providers.prop('multiple') ? selected : (selected[0] ?? ''));
+    // Set selection on the DOM directly: jQuery's val() skips disabled options.
+    for (const option of $providers.find('option').toArray()) {
+        option.selected = isMultiple ? selected.includes(option.value) : option.value === selected[0];
+    }
+    if (!isMultiple && !selected.length) {
+        $providers.val('');
+    }
     $providers.trigger('change.select2');
 }
 
 /**
- * Re-selects a saved NanoGPT provider, adding its option if the current list lacks it,
- * so loading settings or a preset doesn't silently clear the choice.
- * The next per-model sync decides whether it is available.
+ * Re-selects saved providers, adding options the current list lacks, so loading settings
+ * or a preset doesn't silently clear them. In multi-selects the saved order is restored.
+ * The next per-model sync decides whether they are available.
+ * @param {string} providersSelector Provider select selector.
+ * @param {string|string[]} saved Saved provider ID(s).
+ * @param {(id: string) => string} getLabel Display name for a provider ID.
+ */
+function restoreProviderSelection(providersSelector, saved, getLabel) {
+    const $providers = $(providersSelector);
+    const ids = [saved].flat().filter(id => typeof id === 'string' && id);
+    if ($providers.length === 0) {
+        return;
+    }
+    const isMultiple = Boolean($providers.prop('multiple'));
+    for (const id of ids) {
+        let $option = $providers.find('option').filter((_, option) => /** @type {HTMLOptionElement} */ (option).value === id).first();
+        if ($option.length === 0) {
+            $option = $('<option>', { value: id, text: getLabel(id) });
+        }
+        if (isMultiple) {
+            // DOM order of selected options is the provider order.
+            $option.detach();
+            $providers.append($option);
+        } else if (!$option.parent().length) {
+            $providers.append($option);
+        }
+    }
+    for (const option of $providers.find('option').toArray()) {
+        option.selected = isMultiple ? ids.includes(option.value) : option.value === ids[0];
+    }
+    if (!ids.length) {
+        $providers.val(isMultiple ? [] : '');
+    }
+}
+
+/**
+ * Re-selects a saved NanoGPT provider, adding its option if the current list lacks it.
  * @param {string} providersSelector Provider select selector.
  * @param {string} providerId Saved provider ID.
  */
 export function restoreNanoGptProviderSelection(providersSelector, providerId) {
-    const $providers = $(providersSelector);
-    if ($providers.length === 0 || !providerId) {
+    // Nothing saved: leave the dropdown as the settings loader set it.
+    if (!providerId) {
         return;
     }
-    const exists = $providers.find('option').toArray().some(option => option.value === providerId);
-    if (!exists) {
-        $providers.append($('<option>', { value: providerId, text: getNanoGptProviderLabel(providerId) }));
-    }
-    $providers.val(providerId);
+    restoreProviderSelection(providersSelector, providerId, getNanoGptProviderLabel);
 }
 
 export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
@@ -525,7 +618,7 @@ export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
 
     const showAllProviders = () => {
         // Availability is unknown, so offer the built-in list rather than nothing.
-        setNanoGptProviderOptions($providers, NANOGPT_PROVIDERS.map(p => ({ id: p.id, price: null })), true);
+        setProviderOptions($providers, NANOGPT_PROVIDERS.map(p => ({ id: p.id, price: null })), getNanoGptProviderLabel, true);
         updateNanoGptProvidersWarning(providersSelector);
     };
 
@@ -557,10 +650,10 @@ export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
         }
 
         const providers = data?.supportsProviderSelection && Array.isArray(data?.providers)
-            ? normalizeNanoGptProviders(data.providers)
+            ? normalizeProviderEntries(data.providers)
             : [];
 
-        setNanoGptProviderOptions($providers, providers);
+        setProviderOptions($providers, providers, getNanoGptProviderLabel);
         updateNanoGptProvidersWarning(providersSelector);
     } catch (error) {
         if (isStale()) {

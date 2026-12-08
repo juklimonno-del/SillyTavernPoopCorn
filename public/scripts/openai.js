@@ -81,7 +81,7 @@ import { t } from './i18n.js';
 import { ToolManager } from './tool-calling.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { COMETAPI_IGNORE_PATTERNS, IGNORE_SYMBOL, MEDIA_DISPLAY, MEDIA_TYPE } from './constants.js';
-import { restoreNanoGptProviderSelection, syncNanoGptProvidersForModel, syncOpenRouterProvidersForModel, updateNanoGptProvidersWarning, updateOpenRouterProvidersWarning } from './textgen-models.js';
+import { restoreNanoGptProviderSelection, restoreOpenRouterProviderSelection, syncNanoGptProvidersForModel, syncOpenRouterProvidersForModel, updateNanoGptProvidersWarning, updateOpenRouterProvidersWarning } from './textgen-models.js';
 
 export {
     openai_messages_count,
@@ -2534,6 +2534,55 @@ function groupModelsByVendor(array, source) {
  * @param {string} model Model name (optional, used for ElectronHub)
  * @returns {string} Reasoning effort, if present
  */
+/** OpenRouter reasoning levels, highest first. */
+const OPENROUTER_EFFORT_LEVELS = ['max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'none'];
+
+/**
+ * Fits a reasoning effort to what an OpenRouter model supports, using the model's
+ * `reasoning` info from the models list. Max sends the model's highest level; a level
+ * the model lacks goes to the nearest one it has (ties go to the higher level).
+ * Models that don't publish supported levels keep the effort as resolved.
+ * @param {string|undefined} effort Effort resolved for OpenRouter (undefined = model default).
+ * @param {string} requested SillyTavern effort setting (auto, min, low, medium, high, max).
+ * @param {any} reasoningInfo Model's `reasoning` object from OpenRouter's models list.
+ * @returns {string|undefined} Effort to send.
+ */
+export function fitOpenRouterReasoningEffort(effort, requested, reasoningInfo) {
+    if (!effort || !reasoningInfo || typeof reasoningInfo !== 'object' || !('supported_efforts' in reasoningInfo)) {
+        return effort;
+    }
+
+    let target = requested === reasoning_effort_types.max ? 'max' : effort;
+    const supported = reasoningInfo.supported_efforts;
+
+    // null: no allowlist, every level is accepted.
+    if (supported === null) {
+        return target === 'none' && reasoningInfo.mandatory ? 'minimal' : target;
+    }
+
+    const levels = Array.isArray(supported) ? supported.filter(level => OPENROUTER_EFFORT_LEVELS.includes(level)) : [];
+    if (levels.length === 0) {
+        return effort;
+    }
+
+    if (target === 'none' && reasoningInfo.mandatory) {
+        // Thinking can't be disabled: use the lowest supported level.
+        target = levels.filter(level => level !== 'none').sort((a, b) => OPENROUTER_EFFORT_LEVELS.indexOf(b) - OPENROUTER_EFFORT_LEVELS.indexOf(a))[0] ?? target;
+    }
+
+    if (levels.includes(target)) {
+        return target;
+    }
+
+    const targetIndex = OPENROUTER_EFFORT_LEVELS.indexOf(target);
+    if (targetIndex === -1) {
+        return effort;
+    }
+    return levels
+        .map(level => ({ level, index: OPENROUTER_EFFORT_LEVELS.indexOf(level) }))
+        .sort((a, b) => Math.abs(a.index - targetIndex) - Math.abs(b.index - targetIndex) || a.index - b.index)[0].level;
+}
+
 function getReasoningEffort(settings = null, model = null) {
     settings = settings ?? oai_settings;
     model = model ?? getChatCompletionModel(settings);
@@ -2639,6 +2688,11 @@ function getReasoningEffort(settings = null, model = null) {
     }
 
     const reasoningEffort = resolveReasoningEffort();
+
+    if (settings.chat_completion_source === chat_completion_sources.OPENROUTER && Array.isArray(model_list)) {
+        const reasoningInfo = model_list.find(m => m.id === model)?.reasoning;
+        return fitOpenRouterReasoningEffort(reasoningEffort, settings.reasoning_effort, reasoningInfo);
+    }
 
     // Check if the resolved effort supported by the model
     if (settings.chat_completion_source === chat_completion_sources.ELECTRONHUB) {
@@ -4449,6 +4503,7 @@ function loadOpenAISettings(data, settings) {
     setToolReasoningControls();
     ToolManager.RECURSE_LIMIT = oai_settings.tool_call_recurse_limit;
 
+    restoreOpenRouterProviderSelection('#openrouter_providers_chat', oai_settings.openrouter_providers);
     $('#openrouter_providers_chat').trigger('change');
     $('#openrouter_quantizations_chat').trigger('change');
     restoreNanoGptProviderSelection('#nanogpt_provider', oai_settings.nanogpt_provider);
@@ -5119,6 +5174,7 @@ function onSettingsPresetChange() {
         // These cannot be changed via preset if unbound to connection
         if (oai_settings.bind_preset_to_connection) {
             $('#chat_completion_source').trigger('change');
+            restoreOpenRouterProviderSelection('#openrouter_providers_chat', oai_settings.openrouter_providers);
             $('#openrouter_providers_chat').trigger('change');
             $('#openrouter_quantizations_chat').trigger('change');
             restoreNanoGptProviderSelection('#nanogpt_provider', oai_settings.nanogpt_provider);
@@ -7323,12 +7379,14 @@ export function initOpenAI() {
     }
 
     $('#openrouter_providers_chat').on('change', function () {
-        const selectedProviders = $(this).val();
-
         // Not a multiple select?
-        if (!Array.isArray(selectedProviders)) {
+        if (!$(this).prop('multiple')) {
             return;
         }
+
+        // Read from the DOM, in order: jQuery's val() drops selected providers that are
+        // disabled as unavailable for the current model, which would erase them from settings.
+        const selectedProviders = $(this).find('option:selected').toArray().map(option => /** @type {HTMLOptionElement} */ (option).value);
 
         oai_settings.openrouter_providers = selectedProviders;
 

@@ -3,6 +3,7 @@ import fetch from 'node-fetch';
 import mime from 'mime-types';
 import { readSecret, SECRET_KEYS } from './secrets.js';
 import { OPENROUTER_HEADERS } from '../constants.js';
+import { groupOpenRouterEndpoints } from '../openrouter-providers.js';
 
 export const router = express.Router();
 const API_OPENROUTER = 'https://openrouter.ai/api/v1';
@@ -10,6 +11,10 @@ const API_OPENROUTER = 'https://openrouter.ai/api/v1';
 router.post('/models/providers', async (req, res) => {
     try {
         const { model } = req.body;
+        // author/slug only; reject characters that would change the URL's meaning.
+        if (typeof model !== 'string' || !/^[^/\s?#%]+\/[^\s?#%]+$/.test(model) || model.includes('..')) {
+            return res.json([]);
+        }
         const response = await fetch(`${API_OPENROUTER}/models/${model}/endpoints`, {
             method: 'GET',
             headers: {
@@ -23,10 +28,7 @@ router.post('/models/providers', async (req, res) => {
 
         /** @type {any} */
         const data = await response.json();
-        const endpoints = data?.data?.endpoints || [];
-        const providerNames = endpoints.map(e => e.provider_name);
-
-        return res.json(providerNames);
+        return res.json(groupOpenRouterEndpoints(data?.data?.endpoints));
     } catch (error) {
         console.error(error);
         return res.sendStatus(500);
