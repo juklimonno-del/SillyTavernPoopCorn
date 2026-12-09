@@ -2494,7 +2494,10 @@ router.post('/generate', async function (request, response) {
             apiKey = readSecret(request.user.directories, SECRET_KEYS.NANOGPT, request.body.secret_id);
             headers = {};
             bodyParams = {};
-            if (request.body.nanogpt_provider) {
+            if (request.body.nanogpt_provider === 'auto:zdr') {
+                // Auto routing restricted to Zero Data Retention routes; no provider pinned.
+                bodyParams['provider'] = { zdr: true };
+            } else if (request.body.nanogpt_provider) {
                 headers['X-Provider'] = request.body.nanogpt_provider;
             }
             if (request.body.nanogpt_payg_override) {

@@ -456,13 +456,29 @@ const openRouterProvidersRequestIds = {};
  * @property {ProviderPrice|null} price
  */
 
+/** NanoGPT routing value: let NanoGPT pick, among Zero Data Retention routes only. */
+export const NANOGPT_AUTO_ZDR = 'auto:zdr';
+
+/**
+ * Options listed above NanoGPT providers. Auto (empty value) lets NanoGPT pick.
+ * @returns {{ value: string, text: string }[]}
+ */
+function getNanoGptAutoOptions() {
+    return [
+        { value: '', text: t`Auto` },
+        { value: NANOGPT_AUTO_ZDR, text: t`Auto (Zero Data Retention only)` },
+    ];
+}
+
 /**
  * Gets a display label for a NanoGPT provider ID.
  * @param {string} id Provider ID.
  * @returns {string}
  */
 function getNanoGptProviderLabel(id) {
-    return NANOGPT_PROVIDERS.find(p => p.id === id)?.label ?? id;
+    return getNanoGptAutoOptions().find(option => option.value === id)?.text
+        ?? NANOGPT_PROVIDERS.find(p => p.id === id)?.label
+        ?? id;
 }
 
 /**
@@ -525,11 +541,14 @@ function normalizeProviderEntries(providers) {
  * @param {ProviderEntry[]} providers Providers to offer.
  * @param {(id: string) => string} getLabel Display name for a provider ID.
  * @param {boolean} [forceEnabled=false] Keep every option enabled (used when availability is unknown).
+ * @param {{ value: string, text: string }[]} [leading=[]] Options always listed first, e.g. Auto.
  */
-function setProviderOptions($providers, providers, getLabel, forceEnabled = false) {
+function setProviderOptions($providers, providers, getLabel, forceEnabled = false, leading = []) {
+    const leadingValues = leading.map(option => option.value);
     // Read from the DOM: jQuery's val() returns null for disabled selected options.
-    const selected = $providers.find('option:selected').toArray().map(option => option.value).filter(Boolean);
-    const unique = providers.filter((p, index) => providers.findIndex(other => other.id === p.id) === index);
+    const selected = $providers.find('option:selected').toArray().map(option => option.value)
+        .filter(value => value || leadingValues.includes(value));
+    const unique = providers.filter((p, index) => providers.findIndex(other => other.id === p.id) === index && !leadingValues.includes(p.id));
     const offered = new Map(unique.map(p => [p.id, p]));
     const isMultiple = Boolean($providers.prop('multiple'));
 
@@ -541,12 +560,18 @@ function setProviderOptions($providers, providers, getLabel, forceEnabled = fals
     };
 
     $providers.empty();
+    for (const option of leading) {
+        $providers.append($('<option>', { value: option.value, text: option.text }));
+    }
     for (const { id } of unique) {
         if (!isMultiple || !selected.includes(id)) {
             $providers.append(makeOption(id));
         }
     }
     for (const id of selected) {
+        if (leadingValues.includes(id)) {
+            continue;
+        }
         if (isMultiple || !offered.has(id)) {
             $providers.append(makeOption(id));
         }
@@ -556,7 +581,7 @@ function setProviderOptions($providers, providers, getLabel, forceEnabled = fals
     for (const option of $providers.find('option').toArray()) {
         option.selected = isMultiple ? selected.includes(option.value) : option.value === selected[0];
     }
-    if (!isMultiple && !selected.length) {
+    if (!isMultiple && !$providers.find('option:selected').length) {
         $providers.val('');
     }
     $providers.trigger('change.select2');
@@ -618,7 +643,7 @@ export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
 
     const showAllProviders = () => {
         // Availability is unknown, so offer the built-in list rather than nothing.
-        setProviderOptions($providers, NANOGPT_PROVIDERS.map(p => ({ id: p.id, price: null })), getNanoGptProviderLabel, true);
+        setProviderOptions($providers, NANOGPT_PROVIDERS.map(p => ({ id: p.id, price: null })), getNanoGptProviderLabel, true, getNanoGptAutoOptions());
         updateNanoGptProvidersWarning(providersSelector);
     };
 
@@ -653,7 +678,7 @@ export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
             ? normalizeProviderEntries(data.providers)
             : [];
 
-        setProviderOptions($providers, providers, getNanoGptProviderLabel);
+        setProviderOptions($providers, providers, getNanoGptProviderLabel, false, getNanoGptAutoOptions());
         updateNanoGptProvidersWarning(providersSelector);
     } catch (error) {
         if (isStale()) {
@@ -1606,6 +1631,7 @@ export function initTextGenModels() {
     }
 
     const nanoGptProvidersSelect = $('#nanogpt_provider');
+    nanoGptProvidersSelect.append($('<option>', { value: NANOGPT_AUTO_ZDR, text: t`Auto (Zero Data Retention only)` }));
     for (const provider of NANOGPT_PROVIDERS) {
         nanoGptProvidersSelect.append($('<option>', {
             value: provider.id,

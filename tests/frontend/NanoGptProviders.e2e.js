@@ -21,8 +21,11 @@ async function syncWithMock(page, { model, selected = '', status = 200, body = {
         restoreNanoGptProviderSelection('#nanogpt_provider', selected);
         await syncNanoGptProvidersForModel(model, '#nanogpt_provider');
         const $select = $('#nanogpt_provider');
+        const all = $select.find('option').toArray();
+        const isAuto = o => o.value === '' || o.value === 'auto:zdr';
         return {
-            options: $select.find('option').toArray().map(o => ({ value: o.value, text: o.textContent, disabled: o.disabled })),
+            leading: all.filter(isAuto).map(o => ({ value: o.value, text: o.textContent, index: all.indexOf(o), disabled: o.disabled })),
+            options: all.filter(o => !isAuto(o)).map(o => ({ value: o.value, text: o.textContent, disabled: o.disabled })),
             value: $select.find('option:selected').toArray().map(o => o.value)[0] ?? null,
             warning: !$('#nanogpt_provider_warning').hasClass('displayNone'),
         };
@@ -102,7 +105,7 @@ test.describe('NanoGPT provider list', () => {
             await slow;
             return $('#nanogpt_provider option').toArray().map(o => o.value);
         });
-        expect(values).toEqual(['novita']);
+        expect(values).toEqual(['', 'auto:zdr', 'novita']);
     });
 
     test('shows input/output prices per 1M tokens next to each provider', async ({ page }) => {
@@ -149,5 +152,47 @@ test.describe('NanoGPT provider list', () => {
         });
         expect(result.value).toBe('chutes');
         expect(result.warning).toBe(true);
+    });
+
+    test('always lists Auto and Auto (ZDR) first', async ({ page }) => {
+        const expected = [
+            { value: '', text: 'Auto', index: 0, disabled: false },
+            { value: 'auto:zdr', text: 'Auto (Zero Data Retention only)', index: 1, disabled: false },
+        ];
+        const listed = await syncWithMock(page, {
+            model: 'moonshotai/kimi-k2.6',
+            body: { supportsProviderSelection: true, providers: ['novita'] },
+        });
+        expect(listed.leading).toEqual(expected);
+        const none = await syncWithMock(page, { model: 'kimi-abliterated', body: { supportsProviderSelection: false, providers: [] } });
+        expect(none.leading).toEqual(expected);
+        const failed = await syncWithMock(page, { model: 'any', status: 500 });
+        expect(failed.leading).toEqual(expected);
+    });
+
+    test('defaults to Auto when nothing is saved', async ({ page }) => {
+        const result = await syncWithMock(page, {
+            model: 'moonshotai/kimi-k2.6',
+            body: { supportsProviderSelection: true, providers: ['novita'] },
+        });
+        expect(result.value).toBe('');
+        expect(result.warning).toBe(false);
+    });
+
+    test('keeps Auto (ZDR) selected across model switches, without a warning', async ({ page }) => {
+        await syncWithMock(page, {
+            model: 'moonshotai/kimi-k2.6',
+            selected: 'auto:zdr',
+            body: { supportsProviderSelection: true, providers: ['novita'] },
+        });
+        const result = await syncWithMock(page, { model: 'kimi-abliterated', body: { supportsProviderSelection: false, providers: [] } });
+        expect(result.value).toBe('auto:zdr');
+        expect(result.warning).toBe(false);
+        const saved = await page.evaluate(async () => {
+            const { oai_settings } = await import('./scripts/openai.js');
+            $('#nanogpt_provider').val('auto:zdr').trigger('change');
+            return oai_settings.nanogpt_provider;
+        });
+        expect(saved).toBe('auto:zdr');
     });
 });
